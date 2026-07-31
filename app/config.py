@@ -7,6 +7,11 @@ class Settings(BaseSettings):
     gemini_api_key: str = ""
     gemini_text_model: str = "gemini-flash-latest"
     gemini_vision_model: str = "gemini-flash-latest"
+    # Free-tier daily quotas are tracked per model, so a lighter fallback model
+    # has its own separate budget -- confirmed live: gemini-flash-latest hit its
+    # 20-req/day free-tier cap mid-testing, gemini-flash-lite-latest kept working.
+    gemini_text_fallback_model: str = "gemini-flash-lite-latest"
+    gemini_vision_fallback_model: str = "gemini-flash-lite-latest"
 
     redis_url: str = "redis://localhost:6379/0"
     database_url: str = "postgresql://wi:wi@localhost:5432/wi"

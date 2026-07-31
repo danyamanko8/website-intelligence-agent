@@ -79,7 +79,10 @@ def run_extraction(
             continue
 
     hero_images = list(dict.fromkeys(hero_images))
-    business = summarize_business(pages_extract)
+    warnings: list[str] = []
+    business, business_warning = summarize_business(pages_extract)
+    if business_warning:
+        warnings.append(business_warning)
 
     dominant_colors_list: list[str] = []
     style_description = None
@@ -87,7 +90,11 @@ def run_extraction(
         screenshot_bytes = capture_screenshot(home_fetch.final_url)
         if screenshot_bytes:
             dominant_colors_list = dominant_colors(screenshot_bytes)
-            style_description = describe_style(screenshot_bytes)
+            style_description, style_warning = describe_style(screenshot_bytes)
+            if style_warning:
+                warnings.append(style_warning)
+        else:
+            warnings.append(f"screenshot capture failed for {home_fetch.final_url}")
 
     elapsed_ms = int((time.monotonic() - start) * 1000)
     result = ExtractResult(
@@ -100,7 +107,12 @@ def run_extraction(
             dominant_colors=dominant_colors_list,
             style_description=style_description,
         ),
-        meta=Meta(pages_crawled=pages_crawled, processing_time_ms=elapsed_ms, cache_hit=False),
+        meta=Meta(
+            pages_crawled=pages_crawled,
+            processing_time_ms=elapsed_ms,
+            cache_hit=False,
+            warnings=warnings,
+        ),
     )
 
     update_job(job_id, JobStatus.done, result=result)

@@ -2,7 +2,7 @@ import logging
 
 from pydantic import BaseModel
 
-from app.llm_client import get_llm_client
+from app.llm_client import LLMQuotaExhaustedError, get_llm_client
 from app.models import Business
 from app.pipeline.extract import PageExtract
 
@@ -67,23 +67,36 @@ def _build_content_block(pages: list[PageExtract]) -> str:
     return "\n\n---PAGE---\n\n".join(parts)
 
 
-def summarize_business(pages: list[PageExtract]) -> Business:
+def summarize_business(pages: list[PageExtract]) -> tuple[Business, str | None]:
+    """Returns (business, warning). `warning` is set on any failure -- callers
+    surface it in the job result instead of silently shipping an empty Business
+    with no indication why (confirmed live: a quota-exhausted Gemini call used
+    to look identical to "this site genuinely has no extractable content")."""
     content = _build_content_block(pages)
     prompt = SUMMARY_PROMPT.format(content=content)
     client = get_llm_client()
     try:
         llm_result = client.generate_structured(prompt, _BusinessLLMResponse)
-        return Business(**llm_result.model_dump())
+        return Business(**llm_result.model_dump()), None
+    except LLMQuotaExhaustedError as exc:
+        logger.warning(str(exc))
+        return Business(), str(exc)
     except Exception as exc:
-        logger.warning("Gemini summarization failed: %s", exc)
-        return Business()
+        warning = f"Gemini summarization failed: {exc}"
+        logger.warning(warning)
+        return Business(), warning
 
 
-def describe_style(screenshot_png: bytes) -> str | None:
+def describe_style(screenshot_png: bytes) -> tuple[str | None, str | None]:
+    """Returns (style_description, warning)."""
     client = get_llm_client()
     try:
         result = client.generate_structured(STYLE_PROMPT, _StyleDescription, image_bytes=screenshot_png)
-        return result.style_description
+        return result.style_description, None
+    except LLMQuotaExhaustedError as exc:
+        logger.warning(str(exc))
+        return None, str(exc)
     except Exception as exc:
-        logger.warning("Gemini vision style description failed: %s", exc)
-        return None
+        warning = f"Gemini vision style description failed: {exc}"
+        logger.warning(warning)
+        return None, warning

@@ -37,6 +37,15 @@ FastAPI + Celery pipeline backed by Gemini.
   development: a freshly issued key got a 404 on `gemini-2.5-flash` — "no longer
   available to new users" — while the `-latest` alias worked immediately). The
   alias always resolves to Google's current recommended flash model.
+- **Quota-exhaustion falls back to a second model, then surfaces a warning
+  instead of failing silently.** Free-tier daily quotas (20 req/day/model on the
+  standard flash tier) are tracked *per model*, so `gemini-flash-lite-latest` has
+  its own separate budget — confirmed live: `gemini-flash-latest` hit its cap
+  mid-testing, the lite fallback kept working. If *both* are exhausted,
+  `LLMClient` raises `LLMQuotaExhaustedError` with a clear message, and
+  `summarize.py`/`tasks.py` put it in `meta.warnings` on the job result — so an
+  empty `business` because of quota vs. because the site genuinely had nothing
+  to extract are no longer indistinguishable from the API response.
 - **Graceful degradation everywhere in `tasks.py`**: a failed discovered page, a
   failed screenshot, or a failed Gemini call each fall back to an empty/partial
   value rather than failing the whole job. Only a failed *fetch of the homepage*
@@ -117,10 +126,18 @@ Actual output from a live run against `docker compose up` (trimmed for length):
       "https://www.python.org/about/quotes/"
     ],
     "processing_time_ms": 45765,
-    "cache_hit": false
+    "cache_hit": false,
+    "warnings": []
   }
 }
 ```
+
+`meta.warnings` is populated when part of the pipeline degraded instead of
+failing outright — most notably `"Gemini quota exhausted for both '...' and
+fallback '...' -- no models with available free-tier quota left today."` when
+the free tier is used up. An empty `business` with no warning means the site
+genuinely had nothing extractable; an empty `business` *with* a quota warning
+means try again once the daily quota resets.
 
 Request body fields: `url` (required), `callback_url` (optional — POSTs the result
 here instead of requiring polling), `include_screenshot` (default `false`),

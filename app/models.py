@@ -43,6 +43,7 @@ class Meta(BaseModel):
     pages_crawled: list[str] = []
     processing_time_ms: int = 0
     cache_hit: bool = False
+    warnings: list[str] = []
 
 
 class ExtractResult(BaseModel):

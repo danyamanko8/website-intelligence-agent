@@ -1,0 +1,93 @@
+{
+  "info": {
+    "name": "Website Intelligence Service",
+    "description": "POST /extract to start a job, GET /extract/{job_id} to poll the result. See the 'Create job (with callback_url)' request for the webhook alternative.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "base_url", "value": "http://localhost:8000", "type": "string" },
+    { "key": "job_id", "value": "", "type": "string" }
+  ],
+  "item": [
+    {
+      "name": "1. Create job (polling)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const data = pm.response.json();",
+              "pm.collectionVariables.set(\"job_id\", data.job_id);",
+              "pm.test(\"status is pending\", () => pm.expect(data.status).to.eql(\"pending\"));"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"url\": \"https://www.python.org\",\n  \"include_screenshot\": true\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/extract",
+          "host": ["{{base_url}}"],
+          "path": ["extract"]
+        }
+      }
+    },
+    {
+      "name": "2. Get job result (poll this until status is done/failed)",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/extract/{{job_id}}",
+          "host": ["{{base_url}}"],
+          "path": ["extract", "{{job_id}}"]
+        }
+      }
+    },
+    {
+      "name": "3. Create job (with callback_url instead of polling)",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"url\": \"https://www.python.org\",\n  \"callback_url\": \"https://webhook.site/your-unique-id\",\n  \"include_screenshot\": false\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/extract",
+          "host": ["{{base_url}}"],
+          "path": ["extract"]
+        },
+        "description": "Replace callback_url with a real endpoint (e.g. a temporary one from https://webhook.site) to see the service POST the finished result to you instead of polling."
+      }
+    },
+    {
+      "name": "4. Create job (force_refresh, bypass cache)",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"url\": \"https://www.python.org\",\n  \"force_refresh\": true\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/extract",
+          "host": ["{{base_url}}"],
+          "path": ["extract"]
+        }
+      }
+    }
+  ]
+}

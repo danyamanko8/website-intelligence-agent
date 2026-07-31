@@ -27,6 +27,11 @@ FastAPI + Celery pipeline backed by Gemini.
   schema converter rejects fields with default values, so the LLM-facing schema
   (`_BusinessLLMResponse` in `summarize.py`) is a stricter, all-required mirror of
   the public `Business` model — converted after the call returns.
+- **`LLMClient.generate_structured` retries transient failures** (3 attempts,
+  exponential backoff) instead of the caller's broad `except Exception` silently
+  discarding a whole summarization on one dropped connection -- confirmed live
+  ("RemoteDisconnected" mid-request during a long ScrapingAnt-heavy job wiped out
+  an otherwise-successful job's `business` field before this was added).
 - **Model: `gemini-flash-latest`**, not a pinned dated version. Google retires
   dated model snapshots for new API keys with little notice (confirmed live during
   development: a freshly issued key got a 404 on `gemini-2.5-flash` — "no longer
@@ -36,6 +41,12 @@ FastAPI + Celery pipeline backed by Gemini.
   failed screenshot, or a failed Gemini call each fall back to an empty/partial
   value rather than failing the whole job. Only a failed *fetch of the homepage*
   fails the job outright, since there's nothing left to extract.
+- **Three-tier fetch fallback**: plain `httpx` GET → local Playwright render →
+  ScrapingAnt (only if `SCRAPINGANT_API_KEY` is set). Each tier only runs if the
+  previous one both failed *and* looks blocked (`_looks_blocked` in `fetch.py`
+  checks visible text length) — so an ordinary JS-heavy site never burns
+  ScrapingAnt credits, it only kicks in when local options hit a genuine
+  bot-management wall. See "ScrapingAnt fallback" below.
 
 ## Stack
 
@@ -115,6 +126,22 @@ Request body fields: `url` (required), `callback_url` (optional — POSTs the re
 here instead of requiring polling), `include_screenshot` (default `false`),
 `force_refresh` (default `false`, bypasses the 7-day domain cache).
 
+## ScrapingAnt fallback (optional)
+
+Sites protected by managed bot-detection (Cloudflare Bot Management and similar)
+can block both the plain GET and the local Playwright render. If that happens,
+`fetch_page` tries [ScrapingAnt](https://scrapingant.com) (free tier: 10k
+credits/month, no card required) as a last resort before giving up:
+
+```bash
+# in .env
+SCRAPINGANT_API_KEY=your_key_here
+```
+
+Leave it empty to skip this stage entirely — nothing else depends on it. It's
+only ever called after both local options already failed to get real content, so
+it doesn't spend credits on ordinary sites. See `app/pipeline/scrapingant.py`.
+
 ## Tests
 
 ```bash
@@ -130,16 +157,30 @@ the test suite).
 ## Known limitations
 
 - **Enterprise bot management (Cloudflare/DataDome/PerimeterX-class) is not
-  defeated.** Confirmed live against `rozetka.com.ua`: both the plain GET and the
-  Playwright fallback got Cloudflare's "Just a moment... / Performing security
-  verification" managed challenge instead of real content. The pipeline still
-  degrades gracefully -- the job finishes as `done`, Gemini correctly reports it
-  found only a bot-check page instead of hallucinating business data -- but no
-  actual page content is recovered. Getting past that class of protection needs
-  fingerprint-spoofing/stealth-patched browsers or a paid CAPTCHA-solving/
-  residential-proxy bypass service (e.g. ScraperAPI, Bright Data), which is a
-  deliberate infra/legal decision for whoever operates this service, not something
-  built in by default here.
+  guaranteed to be defeated, even with the ScrapingAnt fallback.** `rozetka.com.ua`
+  was the test case: the plain GET and the local Playwright render both got
+  Cloudflare's "Just a moment... / Performing security verification" managed
+  challenge, and ScrapingAnt's proxy pool *did* get past it on a live retest --
+  full real content, correct business summary. That's not a guarantee for every
+  Cloudflare-protected site, just confirmation the fallback chain works end to end.
+  The pipeline degrades gracefully either way -- if even ScrapingAnt comes back
+  with a challenge page, the job still finishes as `done` with an honest partial
+  result instead of hallucinated data. Going further (fingerprint-spoofing/stealth
+  browsers, CAPTCHA-solving) is a deliberate infra/legal decision for whoever
+  operates this service, not something built in by default here.
+- **A ScrapingAnt-escalated page costs ~10-30s**, and each page discovered/fetched
+  in a job pays that cost independently if the domain is protected -- a 4-page job
+  against a fully Cloudflare-protected site took ~106s end to end in testing (down
+  from an unbounded worst case before `scrapingant_timeout_seconds` was capped at
+  30s). Pages are fetched sequentially, not in parallel; parallelizing the
+  discovered-page loop in `tasks.py` would cut this further if job latency becomes
+  a problem in practice.
+- Detecting a "blocked" fetch isn't just a text-length check (`_looks_blocked` in
+  `fetch.py`) -- Cloudflare's own interstitial text is ~260 chars, long enough to
+  clear a naive threshold, so it's also matched against known challenge-page
+  phrases ("just a moment", "performing security verification", etc). Sites using
+  unlisted bot-management copy could still slip through undetected as "real"
+  content.
 
 - Rate limiting and robots.txt caching are per-process (see above) — fine for a
   single worker, needs a Redis-backed version before scaling out workers.

@@ -11,6 +11,7 @@ from tenacity import (
 )
 
 from app.config import get_settings
+from app.pipeline import scrapingant
 from app.pipeline.ratelimit import throttle
 from app.pipeline.robots import is_allowed
 
@@ -38,7 +39,7 @@ class FetchError(Exception):
 class FetchResult:
     html: str
     final_url: str
-    used_playwright: bool
+    fetch_method: str  # "http" | "playwright" | "scrapingant"
 
 
 def _is_retryable(exc: BaseException) -> bool:
@@ -66,12 +67,35 @@ def _http_get(url: str) -> httpx.Response:
     return resp
 
 
-def _visible_text_len(html: str) -> int:
+def _visible_text(html: str) -> str:
     tree = HTMLParser(html)
     for tag in tree.css("script, style, noscript"):
         tag.decompose()
-    text = tree.body.text(separator=" ", strip=True) if tree.body else ""
-    return len(text)
+    title = tree.css_first("title")
+    title_text = title.text(strip=True) if title else ""
+    body_text = tree.body.text(separator=" ", strip=True) if tree.body else ""
+    return f"{title_text} {body_text}".strip()
+
+
+def _visible_text_len(html: str) -> int:
+    return len(_visible_text(html))
+
+
+# Interstitial/challenge pages from common bot-management services -- these are
+# often long enough to clear MIN_VISIBLE_TEXT_CHARS (Cloudflare's default "Just a
+# moment..." page is ~260 chars) despite carrying zero real page content, so a
+# pure length check isn't enough to tell them apart from a genuinely thin page.
+_CHALLENGE_PAGE_SIGNATURES = (
+    "just a moment",
+    "checking your browser",
+    "performing security verification",
+    "verify you are human",
+    "verify you are a human",
+    "attention required! | cloudflare",
+    "pardon our interruption",
+    "request unsuccessful. incapsula",
+    "enable javascript and cookies to continue",
+)
 
 
 def dismiss_cookie_banners(page) -> None:
@@ -110,43 +134,72 @@ def _fetch_with_playwright(url: str) -> FetchResult:
             dismiss_cookie_banners(page)
             html = page.content()
             final_url = page.url
-            return FetchResult(html=html, final_url=final_url, used_playwright=True)
+            return FetchResult(html=html, final_url=final_url, fetch_method="playwright")
         finally:
             browser.close()
 
 
+def _looks_blocked(html: str) -> bool:
+    text = _visible_text(html)
+    if len(text) < MIN_VISIBLE_TEXT_CHARS:
+        return True
+    lowered = text.lower()
+    return any(signature in lowered for signature in _CHALLENGE_PAGE_SIGNATURES)
+
+
+def _try_scrapingant(url: str) -> FetchResult | None:
+    if not scrapingant.is_configured():
+        return None
+    logger.info("trying ScrapingAnt fallback for %s", url)
+    try:
+        html = scrapingant.fetch_html(url)
+    except scrapingant.ScrapingAntError as exc:
+        logger.warning("ScrapingAnt fallback failed for %s: %s", url, exc)
+        return None
+    return FetchResult(html=html, final_url=url, fetch_method="scrapingant")
+
+
 def fetch_page(url: str) -> FetchResult:
-    """Plain GET first; falls back to Playwright rendering if the page looks like
-    an empty SPA shell (e.g. <div id="root"></div> with no server-rendered content)."""
+    """Plain GET first; falls back to Playwright rendering for empty SPA shells or
+    a blocking status code (401/403/429, often a WAF/UA-based rule a real browser
+    gets past). If Playwright's own render still looks blocked (e.g. a Cloudflare
+    challenge page), ScrapingAnt is tried last -- it's metered, so it's only
+    reached once the two free/local options have both failed to get real content."""
     if not is_allowed(url):
         raise FetchError(f"robots.txt disallows fetching {url}")
 
+    plain_result: FetchResult | None = None
     try:
         resp = _http_get(url)
+        plain_result = FetchResult(html=resp.text, final_url=str(resp.url), fetch_method="http")
     except httpx.HTTPStatusError as exc:
         status = exc.response.status_code
-        if status in (401, 403, 429):
-            # Likely a WAF/anti-bot rule blocking plain HTTP clients by UA or TLS
-            # fingerprint, not an actual access-control decision -- a real
-            # rendered browser often gets through where httpx doesn't.
-            logger.info("HTTP %s on plain GET for %s, retrying via Playwright", status, url)
-            try:
-                return _fetch_with_playwright(url)
-            except Exception as playwright_exc:
-                raise FetchError(
-                    f"HTTP {status} fetching {url}, Playwright fallback also failed: {playwright_exc}"
-                ) from exc
-        raise FetchError(f"HTTP {status} fetching {url}") from exc
+        if status not in (401, 403, 429):
+            raise FetchError(f"HTTP {status} fetching {url}") from exc
+        logger.info("HTTP %s on plain GET for %s, trying rendered fallbacks", status, url)
     except httpx.HTTPError as exc:
         raise FetchError(f"network error fetching {url}: {exc}") from exc
 
-    html = resp.text
-    if _visible_text_len(html) >= MIN_VISIBLE_TEXT_CHARS:
-        return FetchResult(html=html, final_url=str(resp.url), used_playwright=False)
+    if plain_result and not _looks_blocked(plain_result.html):
+        return plain_result
 
-    logger.info("insufficient visible content for %s, falling back to Playwright", url)
+    logger.info("falling back to Playwright for %s", url)
+    playwright_result: FetchResult | None = None
     try:
-        return _fetch_with_playwright(url)
+        playwright_result = _fetch_with_playwright(url)
     except Exception as exc:
-        logger.warning("Playwright fetch failed for %s, keeping plain HTML: %s", url, exc)
-        return FetchResult(html=html, final_url=str(resp.url), used_playwright=False)
+        logger.warning("Playwright fetch failed for %s: %s", url, exc)
+
+    if playwright_result and not _looks_blocked(playwright_result.html):
+        return playwright_result
+
+    scrapingant_result = _try_scrapingant(url)
+    if scrapingant_result and not _looks_blocked(scrapingant_result.html):
+        return scrapingant_result
+
+    # Nothing cleared the bar -- graceful degradation: return the best of what we
+    # got rather than failing outright, unless we truly got nothing at all.
+    for candidate in (scrapingant_result, playwright_result, plain_result):
+        if candidate:
+            return candidate
+    raise FetchError(f"could not fetch usable content from {url}")

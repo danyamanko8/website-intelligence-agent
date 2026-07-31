@@ -4,6 +4,7 @@ from typing import Type, TypeVar
 from google import genai
 from google.genai import types
 from pydantic import BaseModel
+from tenacity import retry, stop_after_attempt, wait_exponential
 
 from app.config import get_settings
 
@@ -23,12 +24,22 @@ class LLMClient:
         self._text_model = settings.gemini_text_model
         self._vision_model = settings.gemini_vision_model
 
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=1, min=1, max=8),
+        reraise=True,
+    )
     def generate_structured(
         self,
         prompt: str,
         response_schema: Type[T],
         image_bytes: bytes | None = None,
     ) -> T:
+        # A single dropped connection used to lose the whole summarization step
+        # (caller catches broadly and returns an empty result) -- confirmed live
+        # against a slow/flaky upstream ("RemoteDisconnected" mid-request) with no
+        # retry at all. Transient network errors are retried here; a bad response
+        # schema or a real API error still raises immediately.
         contents: list = [prompt]
         model = self._text_model
         if image_bytes is not None:

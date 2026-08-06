@@ -1,0 +1,509 @@
+{
+  "info": {
+    "name": "Website Intelligence — Client Demo",
+    "description": "Три готові сценарії для живого демо в Postman. У кожній папці: спочатку POST (створює job), потім GET (тисни Send — якщо job ще не готова, тиснеш ще раз за 2-3с; коли готова, відкрий вкладку 'Visualize' у відповіді замість 'Body' — там гарна картка замість сирого JSON).\n\n1. Здоровий сайт → багатий бізнес-профіль\n2. Захищений/заблокований сайт → чесне попередження замість вигаданих даних (головний момент демо)\n3. Той самий сайт вдруге → миттєвий кеш\n\nПеред дзвінком: запусти кожен POST+GET один раз заздалегідь (`Run collection`), щоб прогріти кеш для сценарію 3 і переконатись, що бекенд живий.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "http://localhost:8000",
+      "type": "string"
+    },
+    {
+      "key": "job_id",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "poll_attempts",
+      "value": "0",
+      "type": "string"
+    }
+  ],
+  "item": [
+    {
+      "name": "1. Здоровий сайт → бізнес-профіль",
+      "item": [
+        {
+          "name": "1a. POST Створити job (mailchimp.com)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const data = pm.response.json();",
+                  "pm.collectionVariables.set('job_id', data.job_id);",
+                  "pm.collectionVariables.set('poll_attempts', '0');",
+                  "pm.test('job created (status pending)', () => pm.expect(data.status).to.eql('pending'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"url\": \"https://mailchimp.com\",\n  \"include_screenshot\": true,\n  \"force_refresh\": true\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/extract",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "extract"
+              ]
+            }
+          }
+        },
+        {
+          "name": "1b. GET Результат (тисни Send, поки не готово; дивись вкладку Visualize)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const data = pm.response.json();",
+                  "",
+                  "if (data.status === 'pending' || data.status === 'processing') {",
+                  "    const waitingTemplate = `",
+                  "    <div style=\"font-family: -apple-system, BlinkMacSystemFont, sans-serif; padding: 24px; text-align:center;\">",
+                  "      <div style=\"font-size:15px; color:#666;\">⏳ Обробка ще триває (status: {{status}})...</div>",
+                  "      <div style=\"font-size:13px; color:#999; margin-top:8px;\">Натисни Send ще раз за 2-3 секунди</div>",
+                  "    </div>`;",
+                  "    pm.visualizer.set(waitingTemplate, { status: data.status });",
+                  "} else if (data.status === 'failed') {",
+                  "    const failedTemplate = `",
+                  "    <div style=\"font-family: -apple-system, BlinkMacSystemFont, sans-serif; padding: 24px;\">",
+                  "      <div style=\"font-size:16px; color:#c0392b; font-weight:600;\">✗ Не вдалося отримати дані</div>",
+                  "      <div style=\"font-size:13px; color:#666; margin-top:8px;\">{{error}}</div>",
+                  "    </div>`;",
+                  "    pm.visualizer.set(failedTemplate, { error: data.error || 'unknown error' });",
+                  "} else {",
+                  "    const business = data.business || {};",
+                  "    const visuals = data.visuals || {};",
+                  "    const meta = data.meta || {};",
+                  "",
+                  "    const template = `",
+                  "    <div style=\"font-family: -apple-system, BlinkMacSystemFont, sans-serif; max-width: 640px;\">",
+                  "      {{#if contentUnavailable}}",
+                  "      <div style=\"background:#fff3cd; border:1px solid #ffe69c; color:#664d03; padding:12px 16px; border-radius:8px; margin-bottom:16px; font-size:13px;\">",
+                  "        ⚠ Контент виглядає непридатним для аналізу: <b>{{contentUnavailableReason}}</b><br>",
+                  "        <span style=\"opacity:0.8;\">Сервіс чесно про це повідомляє замість вигаданих даних.</span>",
+                  "      </div>",
+                  "      {{/if}}",
+                  "",
+                  "      <div style=\"border:1px solid #e3e3e3; border-radius:10px; padding:18px 20px; margin-bottom:14px;\">",
+                  "        <div style=\"font-size:11px; text-transform:uppercase; letter-spacing:0.05em; color:#888; margin-bottom:6px;\">Бізнес-профіль</div>",
+                  "        <div style=\"font-size:18px; font-weight:700; margin-bottom:4px;\">{{industry}}</div>",
+                  "        <div style=\"font-size:13px; color:#555; margin-bottom:10px;\">{{summary}}</div>",
+                  "        <div style=\"font-size:12px; color:#888; margin-bottom:2px;\"><b>Аудиторія:</b> {{audience}}</div>",
+                  "        <div style=\"font-size:12px; color:#888; margin-bottom:10px;\"><b>Тон:</b> {{tone}}</div>",
+                  "        <div style=\"font-size:12px; color:#888; margin-bottom:4px;\"><b>Продукти/послуги:</b></div>",
+                  "        <ul style=\"margin:0 0 10px 18px; padding:0; font-size:13px;\">",
+                  "          {{#each products}}<li>{{this}}</li>{{/each}}",
+                  "        </ul>",
+                  "        <div style=\"font-size:12px; color:#888;\"><b>Ключові слова:</b> {{keywords}}</div>",
+                  "      </div>",
+                  "",
+                  "      <div style=\"border:1px solid #e3e3e3; border-radius:10px; padding:18px 20px; margin-bottom:14px;\">",
+                  "        <div style=\"font-size:11px; text-transform:uppercase; letter-spacing:0.05em; color:#888; margin-bottom:10px;\">Візуальна ідентика</div>",
+                  "        {{#if logoUrl}}<img src=\"{{logoUrl}}\" style=\"height:32px; margin-bottom:10px;\" />{{/if}}",
+                  "        <div style=\"display:flex; gap:6px; margin-bottom:10px;\">",
+                  "          {{#each colors}}<div style=\"width:28px; height:28px; border-radius:6px; background:{{this}}; border:1px solid #ddd;\" title=\"{{this}}\"></div>{{/each}}",
+                  "        </div>",
+                  "        {{#if styleDescription}}<div style=\"font-size:12px; color:#555;\">{{styleDescription}}</div>{{/if}}",
+                  "        {{#each heroImages}}<img src=\"{{this}}\" style=\"max-width:120px; max-height:80px; border-radius:6px; margin:4px 4px 0 0;\" />{{/each}}",
+                  "      </div>",
+                  "",
+                  "      <div style=\"border:1px solid #e3e3e3; border-radius:10px; padding:18px 20px;\">",
+                  "        <div style=\"font-size:11px; text-transform:uppercase; letter-spacing:0.05em; color:#888; margin-bottom:10px;\">Службова інформація</div>",
+                  "        <div style=\"display:flex; gap:16px; align-items:center; margin-bottom:10px;\">",
+                  "          <span style=\"font-size:12px; padding:4px 10px; border-radius:12px; background:{{cacheBadgeBg}}; color:{{cacheBadgeColor}};\">{{cacheLabel}}</span>",
+                  "          <span style=\"font-size:12px; color:#888;\">⏱ {{processingSeconds}}с</span>",
+                  "        </div>",
+                  "        <div style=\"font-size:12px; color:#888; margin-bottom:4px;\"><b>Проскановано сторінок:</b> {{pagesCrawledCount}}</div>",
+                  "        {{#each warnings}}",
+                  "        <div style=\"font-size:12px; color:#8a6d00; background:#fff9e6; padding:6px 10px; border-radius:6px; margin-top:4px;\">⚠ {{this}}</div>",
+                  "        {{/each}}",
+                  "      </div>",
+                  "    </div>`;",
+                  "",
+                  "    pm.visualizer.set(template, {",
+                  "        contentUnavailable: business.content_unavailable,",
+                  "        contentUnavailableReason: business.content_unavailable_reason,",
+                  "        industry: business.industry || '—',",
+                  "        summary: business.summary || '—',",
+                  "        audience: business.target_audience || '—',",
+                  "        tone: business.tone_of_voice || '—',",
+                  "        products: business.products_or_services || [],",
+                  "        keywords: (business.keywords || []).join(', '),",
+                  "        logoUrl: visuals.logo_url,",
+                  "        colors: visuals.dominant_colors || [],",
+                  "        styleDescription: visuals.style_description,",
+                  "        heroImages: (visuals.hero_images || []).slice(0, 3),",
+                  "        cacheLabel: meta.cache_hit ? '✓ З кешу (миттєво)' : 'Свіжий запит',",
+                  "        cacheBadgeBg: meta.cache_hit ? '#d1f5dc' : '#eef1f5',",
+                  "        cacheBadgeColor: meta.cache_hit ? '#1a7f37' : '#555',",
+                  "        processingSeconds: ((meta.processing_time_ms || 0) / 1000).toFixed(1),",
+                  "        pagesCrawledCount: (meta.pages_crawled || []).length,",
+                  "        warnings: meta.warnings || []",
+                  "    });",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/extract/{{job_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "extract",
+                "{{job_id}}"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "2. Захищений сайт → чесна відмова замість вигадки",
+      "item": [
+        {
+          "name": "2a. POST Створити job (canva.com, bot-protected)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const data = pm.response.json();",
+                  "pm.collectionVariables.set('job_id', data.job_id);",
+                  "pm.collectionVariables.set('poll_attempts', '0');",
+                  "pm.test('job created (status pending)', () => pm.expect(data.status).to.eql('pending'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"url\": \"https://www.canva.com\",\n  \"include_screenshot\": true,\n  \"force_refresh\": true\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/extract",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "extract"
+              ]
+            }
+          }
+        },
+        {
+          "name": "2b. GET Результат (тисни Send, поки не готово; дивись вкладку Visualize)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const data = pm.response.json();",
+                  "",
+                  "if (data.status === 'pending' || data.status === 'processing') {",
+                  "    const waitingTemplate = `",
+                  "    <div style=\"font-family: -apple-system, BlinkMacSystemFont, sans-serif; padding: 24px; text-align:center;\">",
+                  "      <div style=\"font-size:15px; color:#666;\">⏳ Обробка ще триває (status: {{status}})...</div>",
+                  "      <div style=\"font-size:13px; color:#999; margin-top:8px;\">Натисни Send ще раз за 2-3 секунди</div>",
+                  "    </div>`;",
+                  "    pm.visualizer.set(waitingTemplate, { status: data.status });",
+                  "} else if (data.status === 'failed') {",
+                  "    const failedTemplate = `",
+                  "    <div style=\"font-family: -apple-system, BlinkMacSystemFont, sans-serif; padding: 24px;\">",
+                  "      <div style=\"font-size:16px; color:#c0392b; font-weight:600;\">✗ Не вдалося отримати дані</div>",
+                  "      <div style=\"font-size:13px; color:#666; margin-top:8px;\">{{error}}</div>",
+                  "    </div>`;",
+                  "    pm.visualizer.set(failedTemplate, { error: data.error || 'unknown error' });",
+                  "} else {",
+                  "    const business = data.business || {};",
+                  "    const visuals = data.visuals || {};",
+                  "    const meta = data.meta || {};",
+                  "",
+                  "    const template = `",
+                  "    <div style=\"font-family: -apple-system, BlinkMacSystemFont, sans-serif; max-width: 640px;\">",
+                  "      {{#if contentUnavailable}}",
+                  "      <div style=\"background:#fff3cd; border:1px solid #ffe69c; color:#664d03; padding:12px 16px; border-radius:8px; margin-bottom:16px; font-size:13px;\">",
+                  "        ⚠ Контент виглядає непридатним для аналізу: <b>{{contentUnavailableReason}}</b><br>",
+                  "        <span style=\"opacity:0.8;\">Сервіс чесно про це повідомляє замість вигаданих даних.</span>",
+                  "      </div>",
+                  "      {{/if}}",
+                  "",
+                  "      <div style=\"border:1px solid #e3e3e3; border-radius:10px; padding:18px 20px; margin-bottom:14px;\">",
+                  "        <div style=\"font-size:11px; text-transform:uppercase; letter-spacing:0.05em; color:#888; margin-bottom:6px;\">Бізнес-профіль</div>",
+                  "        <div style=\"font-size:18px; font-weight:700; margin-bottom:4px;\">{{industry}}</div>",
+                  "        <div style=\"font-size:13px; color:#555; margin-bottom:10px;\">{{summary}}</div>",
+                  "        <div style=\"font-size:12px; color:#888; margin-bottom:2px;\"><b>Аудиторія:</b> {{audience}}</div>",
+                  "        <div style=\"font-size:12px; color:#888; margin-bottom:10px;\"><b>Тон:</b> {{tone}}</div>",
+                  "        <div style=\"font-size:12px; color:#888; margin-bottom:4px;\"><b>Продукти/послуги:</b></div>",
+                  "        <ul style=\"margin:0 0 10px 18px; padding:0; font-size:13px;\">",
+                  "          {{#each products}}<li>{{this}}</li>{{/each}}",
+                  "        </ul>",
+                  "        <div style=\"font-size:12px; color:#888;\"><b>Ключові слова:</b> {{keywords}}</div>",
+                  "      </div>",
+                  "",
+                  "      <div style=\"border:1px solid #e3e3e3; border-radius:10px; padding:18px 20px; margin-bottom:14px;\">",
+                  "        <div style=\"font-size:11px; text-transform:uppercase; letter-spacing:0.05em; color:#888; margin-bottom:10px;\">Візуальна ідентика</div>",
+                  "        {{#if logoUrl}}<img src=\"{{logoUrl}}\" style=\"height:32px; margin-bottom:10px;\" />{{/if}}",
+                  "        <div style=\"display:flex; gap:6px; margin-bottom:10px;\">",
+                  "          {{#each colors}}<div style=\"width:28px; height:28px; border-radius:6px; background:{{this}}; border:1px solid #ddd;\" title=\"{{this}}\"></div>{{/each}}",
+                  "        </div>",
+                  "        {{#if styleDescription}}<div style=\"font-size:12px; color:#555;\">{{styleDescription}}</div>{{/if}}",
+                  "        {{#each heroImages}}<img src=\"{{this}}\" style=\"max-width:120px; max-height:80px; border-radius:6px; margin:4px 4px 0 0;\" />{{/each}}",
+                  "      </div>",
+                  "",
+                  "      <div style=\"border:1px solid #e3e3e3; border-radius:10px; padding:18px 20px;\">",
+                  "        <div style=\"font-size:11px; text-transform:uppercase; letter-spacing:0.05em; color:#888; margin-bottom:10px;\">Службова інформація</div>",
+                  "        <div style=\"display:flex; gap:16px; align-items:center; margin-bottom:10px;\">",
+                  "          <span style=\"font-size:12px; padding:4px 10px; border-radius:12px; background:{{cacheBadgeBg}}; color:{{cacheBadgeColor}};\">{{cacheLabel}}</span>",
+                  "          <span style=\"font-size:12px; color:#888;\">⏱ {{processingSeconds}}с</span>",
+                  "        </div>",
+                  "        <div style=\"font-size:12px; color:#888; margin-bottom:4px;\"><b>Проскановано сторінок:</b> {{pagesCrawledCount}}</div>",
+                  "        {{#each warnings}}",
+                  "        <div style=\"font-size:12px; color:#8a6d00; background:#fff9e6; padding:6px 10px; border-radius:6px; margin-top:4px;\">⚠ {{this}}</div>",
+                  "        {{/each}}",
+                  "      </div>",
+                  "    </div>`;",
+                  "",
+                  "    pm.visualizer.set(template, {",
+                  "        contentUnavailable: business.content_unavailable,",
+                  "        contentUnavailableReason: business.content_unavailable_reason,",
+                  "        industry: business.industry || '—',",
+                  "        summary: business.summary || '—',",
+                  "        audience: business.target_audience || '—',",
+                  "        tone: business.tone_of_voice || '—',",
+                  "        products: business.products_or_services || [],",
+                  "        keywords: (business.keywords || []).join(', '),",
+                  "        logoUrl: visuals.logo_url,",
+                  "        colors: visuals.dominant_colors || [],",
+                  "        styleDescription: visuals.style_description,",
+                  "        heroImages: (visuals.hero_images || []).slice(0, 3),",
+                  "        cacheLabel: meta.cache_hit ? '✓ З кешу (миттєво)' : 'Свіжий запит',",
+                  "        cacheBadgeBg: meta.cache_hit ? '#d1f5dc' : '#eef1f5',",
+                  "        cacheBadgeColor: meta.cache_hit ? '#1a7f37' : '#555',",
+                  "        processingSeconds: ((meta.processing_time_ms || 0) / 1000).toFixed(1),",
+                  "        pagesCrawledCount: (meta.pages_crawled || []).length,",
+                  "        warnings: meta.warnings || []",
+                  "    });",
+                  "}",
+                  "const data = pm.response.json();",
+                  "if (data.status === 'done') {",
+                  "  pm.test('service admits content_unavailable instead of guessing', () => pm.expect(data.business.content_unavailable).to.eql(true));",
+                  "  pm.test('screenshot/style analysis was skipped, not faked', () => pm.expect(data.visuals.style_description).to.eql(null));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/extract/{{job_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "extract",
+                "{{job_id}}"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "3. Той самий сайт вдруге → миттєвий кеш",
+      "item": [
+        {
+          "name": "3a. POST Той самий mailchimp.com, БЕЗ force_refresh",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const data = pm.response.json();",
+                  "pm.collectionVariables.set('job_id', data.job_id);",
+                  "pm.collectionVariables.set('poll_attempts', '0');",
+                  "pm.test('job created (status pending)', () => pm.expect(data.status).to.eql('pending'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"url\": \"https://mailchimp.com\",\n  \"include_screenshot\": true\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/extract",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "extract"
+              ]
+            }
+          }
+        },
+        {
+          "name": "3b. GET Результат (має бути миттєво, cache_hit: true)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const data = pm.response.json();",
+                  "",
+                  "if (data.status === 'pending' || data.status === 'processing') {",
+                  "    const waitingTemplate = `",
+                  "    <div style=\"font-family: -apple-system, BlinkMacSystemFont, sans-serif; padding: 24px; text-align:center;\">",
+                  "      <div style=\"font-size:15px; color:#666;\">⏳ Обробка ще триває (status: {{status}})...</div>",
+                  "      <div style=\"font-size:13px; color:#999; margin-top:8px;\">Натисни Send ще раз за 2-3 секунди</div>",
+                  "    </div>`;",
+                  "    pm.visualizer.set(waitingTemplate, { status: data.status });",
+                  "} else if (data.status === 'failed') {",
+                  "    const failedTemplate = `",
+                  "    <div style=\"font-family: -apple-system, BlinkMacSystemFont, sans-serif; padding: 24px;\">",
+                  "      <div style=\"font-size:16px; color:#c0392b; font-weight:600;\">✗ Не вдалося отримати дані</div>",
+                  "      <div style=\"font-size:13px; color:#666; margin-top:8px;\">{{error}}</div>",
+                  "    </div>`;",
+                  "    pm.visualizer.set(failedTemplate, { error: data.error || 'unknown error' });",
+                  "} else {",
+                  "    const business = data.business || {};",
+                  "    const visuals = data.visuals || {};",
+                  "    const meta = data.meta || {};",
+                  "",
+                  "    const template = `",
+                  "    <div style=\"font-family: -apple-system, BlinkMacSystemFont, sans-serif; max-width: 640px;\">",
+                  "      {{#if contentUnavailable}}",
+                  "      <div style=\"background:#fff3cd; border:1px solid #ffe69c; color:#664d03; padding:12px 16px; border-radius:8px; margin-bottom:16px; font-size:13px;\">",
+                  "        ⚠ Контент виглядає непридатним для аналізу: <b>{{contentUnavailableReason}}</b><br>",
+                  "        <span style=\"opacity:0.8;\">Сервіс чесно про це повідомляє замість вигаданих даних.</span>",
+                  "      </div>",
+                  "      {{/if}}",
+                  "",
+                  "      <div style=\"border:1px solid #e3e3e3; border-radius:10px; padding:18px 20px; margin-bottom:14px;\">",
+                  "        <div style=\"font-size:11px; text-transform:uppercase; letter-spacing:0.05em; color:#888; margin-bottom:6px;\">Бізнес-профіль</div>",
+                  "        <div style=\"font-size:18px; font-weight:700; margin-bottom:4px;\">{{industry}}</div>",
+                  "        <div style=\"font-size:13px; color:#555; margin-bottom:10px;\">{{summary}}</div>",
+                  "        <div style=\"font-size:12px; color:#888; margin-bottom:2px;\"><b>Аудиторія:</b> {{audience}}</div>",
+                  "        <div style=\"font-size:12px; color:#888; margin-bottom:10px;\"><b>Тон:</b> {{tone}}</div>",
+                  "        <div style=\"font-size:12px; color:#888; margin-bottom:4px;\"><b>Продукти/послуги:</b></div>",
+                  "        <ul style=\"margin:0 0 10px 18px; padding:0; font-size:13px;\">",
+                  "          {{#each products}}<li>{{this}}</li>{{/each}}",
+                  "        </ul>",
+                  "        <div style=\"font-size:12px; color:#888;\"><b>Ключові слова:</b> {{keywords}}</div>",
+                  "      </div>",
+                  "",
+                  "      <div style=\"border:1px solid #e3e3e3; border-radius:10px; padding:18px 20px; margin-bottom:14px;\">",
+                  "        <div style=\"font-size:11px; text-transform:uppercase; letter-spacing:0.05em; color:#888; margin-bottom:10px;\">Візуальна ідентика</div>",
+                  "        {{#if logoUrl}}<img src=\"{{logoUrl}}\" style=\"height:32px; margin-bottom:10px;\" />{{/if}}",
+                  "        <div style=\"display:flex; gap:6px; margin-bottom:10px;\">",
+                  "          {{#each colors}}<div style=\"width:28px; height:28px; border-radius:6px; background:{{this}}; border:1px solid #ddd;\" title=\"{{this}}\"></div>{{/each}}",
+                  "        </div>",
+                  "        {{#if styleDescription}}<div style=\"font-size:12px; color:#555;\">{{styleDescription}}</div>{{/if}}",
+                  "        {{#each heroImages}}<img src=\"{{this}}\" style=\"max-width:120px; max-height:80px; border-radius:6px; margin:4px 4px 0 0;\" />{{/each}}",
+                  "      </div>",
+                  "",
+                  "      <div style=\"border:1px solid #e3e3e3; border-radius:10px; padding:18px 20px;\">",
+                  "        <div style=\"font-size:11px; text-transform:uppercase; letter-spacing:0.05em; color:#888; margin-bottom:10px;\">Службова інформація</div>",
+                  "        <div style=\"display:flex; gap:16px; align-items:center; margin-bottom:10px;\">",
+                  "          <span style=\"font-size:12px; padding:4px 10px; border-radius:12px; background:{{cacheBadgeBg}}; color:{{cacheBadgeColor}};\">{{cacheLabel}}</span>",
+                  "          <span style=\"font-size:12px; color:#888;\">⏱ {{processingSeconds}}с</span>",
+                  "        </div>",
+                  "        <div style=\"font-size:12px; color:#888; margin-bottom:4px;\"><b>Проскановано сторінок:</b> {{pagesCrawledCount}}</div>",
+                  "        {{#each warnings}}",
+                  "        <div style=\"font-size:12px; color:#8a6d00; background:#fff9e6; padding:6px 10px; border-radius:6px; margin-top:4px;\">⚠ {{this}}</div>",
+                  "        {{/each}}",
+                  "      </div>",
+                  "    </div>`;",
+                  "",
+                  "    pm.visualizer.set(template, {",
+                  "        contentUnavailable: business.content_unavailable,",
+                  "        contentUnavailableReason: business.content_unavailable_reason,",
+                  "        industry: business.industry || '—',",
+                  "        summary: business.summary || '—',",
+                  "        audience: business.target_audience || '—',",
+                  "        tone: business.tone_of_voice || '—',",
+                  "        products: business.products_or_services || [],",
+                  "        keywords: (business.keywords || []).join(', '),",
+                  "        logoUrl: visuals.logo_url,",
+                  "        colors: visuals.dominant_colors || [],",
+                  "        styleDescription: visuals.style_description,",
+                  "        heroImages: (visuals.hero_images || []).slice(0, 3),",
+                  "        cacheLabel: meta.cache_hit ? '✓ З кешу (миттєво)' : 'Свіжий запит',",
+                  "        cacheBadgeBg: meta.cache_hit ? '#d1f5dc' : '#eef1f5',",
+                  "        cacheBadgeColor: meta.cache_hit ? '#1a7f37' : '#555',",
+                  "        processingSeconds: ((meta.processing_time_ms || 0) / 1000).toFixed(1),",
+                  "        pagesCrawledCount: (meta.pages_crawled || []).length,",
+                  "        warnings: meta.warnings || []",
+                  "    });",
+                  "}",
+                  "const data = pm.response.json();",
+                  "if (data.status === 'done') {",
+                  "  pm.test('served from cache', () => pm.expect(data.meta.cache_hit).to.eql(true));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/extract/{{job_id}}",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "extract",
+                "{{job_id}}"
+              ]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

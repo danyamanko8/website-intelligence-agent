@@ -8,3 +8,6 @@ venv/
 .DS_Store
 screenshots/
 *.log
+
+# Claude Code local settings/permissions (machine-specific, not shared)
+.claude/settings.local.json

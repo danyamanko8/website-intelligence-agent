@@ -22,6 +22,13 @@ Return JSON only, matching the schema. Fields:
 - target_audience: who they appear to sell to
 - tone_of_voice: how the site communicates (e.g. formal, playful, technical, luxury)
 - keywords: 5-15 SEO-relevant keywords/phrases describing the business
+- content_unavailable: true if the content below is NOT real content about the \
+company's business -- e.g. a bot/CAPTCHA challenge page, a "site is down for \
+maintenance" page, a generic error page (404/500), a login/paywall, or otherwise \
+too thin or generic to say anything real about this specific company. false otherwise.
+- content_unavailable_reason: if content_unavailable is true, one short phrase \
+explaining why (e.g. "Cloudflare bot challenge page", "maintenance page", "404 \
+error page"). Empty string otherwise.
 
 --- WEBSITE CONTENT ---
 {content}
@@ -46,6 +53,8 @@ class _BusinessLLMResponse(BaseModel):
     target_audience: str
     tone_of_voice: str
     keywords: list[str]
+    content_unavailable: bool
+    content_unavailable_reason: str
 
 
 def _build_content_block(pages: list[PageExtract]) -> str:
@@ -77,7 +86,9 @@ def summarize_business(pages: list[PageExtract]) -> tuple[Business, str | None]:
     client = get_llm_client()
     try:
         llm_result = client.generate_structured(prompt, _BusinessLLMResponse)
-        return Business(**llm_result.model_dump()), None
+        data = llm_result.model_dump()
+        data["content_unavailable_reason"] = data["content_unavailable_reason"] or None
+        return Business(**data), None
     except LLMQuotaExhaustedError as exc:
         logger.warning(str(exc))
         return Business(), str(exc)

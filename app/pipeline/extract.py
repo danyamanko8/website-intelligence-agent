@@ -1,7 +1,7 @@
 import json
 import logging
 from dataclasses import dataclass, field
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 import trafilatura
 from selectolax.parser import HTMLParser
@@ -9,7 +9,18 @@ from selectolax.parser import HTMLParser
 logger = logging.getLogger(__name__)
 
 LOGO_HINTS = ("logo",)
+# Where to look for the site's own brand mark. Deliberately NOT "any <img> on
+# the page" -- confirmed live that scanning the whole page picks up unrelated
+# logos mentioned elsewhere (a customer-logo carousel, a partner-integration
+# icon grid), e.g. stripe.com's "logo" match was a Hertz case-study image and
+# mailchimp.com's was a WooCommerce integration icon.
+LOGO_CONTAINER_SELECTORS = ("header", "nav")
 HERO_CONTAINER_SELECTORS = ("header", ".hero", "#hero", ".banner", ".jumbotron")
+# Below this declared size (px) an <img> is almost certainly a UI icon, not
+# hero photography -- confirmed live on airbnb.com/mailchimp.com, where small
+# nav/search-bar/integration icons filled every hero_images slot.
+MIN_HERO_DIMENSION_PX = 96
+_ICON_HINTS = ("icon", "sprite", "favicon", "badge")
 
 
 @dataclass
@@ -60,18 +71,59 @@ def _extract_json_ld(tree: HTMLParser) -> list[dict]:
     return results
 
 
+def _image_haystack(img) -> str:
+    return " ".join([
+        img.attributes.get("class") or "",
+        img.attributes.get("id") or "",
+        img.attributes.get("alt") or "",
+        img.attributes.get("src") or "",
+    ]).lower()
+
+
+def _looks_like_icon(img) -> bool:
+    for attr in ("width", "height"):
+        value = img.attributes.get(attr)
+        if value and value.isdigit() and int(value) < MIN_HERO_DIMENSION_PX:
+            return True
+    return any(hint in _image_haystack(img) for hint in _ICON_HINTS)
+
+
+def _is_homepage_link(href: str | None, base_url: str) -> bool:
+    if not href:
+        return False
+    absolute = urljoin(base_url, href)
+    return urlparse(absolute).netloc == urlparse(base_url).netloc and urlparse(absolute).path in ("", "/")
+
+
 def _extract_logo(tree: HTMLParser, base_url: str) -> str | None:
-    for img in tree.css("img"):
-        haystack = " ".join([
-            img.attributes.get("class") or "",
-            img.attributes.get("id") or "",
-            img.attributes.get("alt") or "",
-            img.attributes.get("src") or "",
-        ]).lower()
-        if any(hint in haystack for hint in LOGO_HINTS):
-            src = img.attributes.get("src")
-            if src:
-                return urljoin(base_url, src)
+    # Pass 1: an <img> inside a link back to the homepage -- the near-universal
+    # convention for a site's own logo, and immune to the filename/alt-text
+    # false positives pass 2 is prone to (confirmed live: a Mailchimp
+    # partner-integration image living in the same header, whose *filename*
+    # happened to be "Logo_Woo_color.png", beat a plain "logo" substring check).
+    for selector in LOGO_CONTAINER_SELECTORS:
+        for container in tree.css(selector):
+            for link in container.css("a"):
+                if _is_homepage_link(link.attributes.get("href"), base_url):
+                    img = link.css_first("img")
+                    if img and img.attributes.get("src"):
+                        return urljoin(base_url, img.attributes["src"])
+
+    # Pass 2: fall back to a "logo" hint, but only in class/id -- a deliberate
+    # developer choice (class="logo", id="site-logo") -- not alt text or the
+    # src filename, which is just whatever asset name a CMS happened to assign
+    # and matches unrelated images too often (see above).
+    for selector in LOGO_CONTAINER_SELECTORS:
+        for container in tree.css(selector):
+            for img in container.css("img"):
+                hint_haystack = " ".join([
+                    img.attributes.get("class") or "",
+                    img.attributes.get("id") or "",
+                ]).lower()
+                if any(hint in hint_haystack for hint in LOGO_HINTS):
+                    src = img.attributes.get("src")
+                    if src:
+                        return urljoin(base_url, src)
 
     icon = tree.css_first("link[rel='icon'], link[rel='shortcut icon']")
     if icon and icon.attributes.get("href"):
@@ -85,6 +137,8 @@ def _extract_hero_images(tree: HTMLParser, base_url: str, limit: int = 5) -> lis
     for selector in HERO_CONTAINER_SELECTORS:
         for container in tree.css(selector):
             for img in container.css("img"):
+                if _looks_like_icon(img):
+                    continue
                 src = img.attributes.get("src") or img.attributes.get("data-src")
                 if not src:
                     continue

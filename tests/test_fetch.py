@@ -77,7 +77,7 @@ def test_fetch_page_falls_back_to_playwright_on_403(monkeypatch):
     monkeypatch.setattr(
         fetch_module,
         "_fetch_with_playwright",
-        lambda url: FetchResult(
+        lambda url, want_screenshot=False: FetchResult(
             html=f"<html><body><p>{long_text}</p></body></html>",
             final_url=url,
             fetch_method="playwright",
@@ -99,7 +99,7 @@ def test_fetch_page_falls_back_to_scrapingant_when_playwright_still_blocked(monk
     monkeypatch.setattr(
         fetch_module,
         "_fetch_with_playwright",
-        lambda url: FetchResult(html="<html><body>Just a moment...</body></html>", final_url=url, fetch_method="playwright"),
+        lambda url, want_screenshot=False: FetchResult(html="<html><body>Just a moment...</body></html>", final_url=url, fetch_method="playwright"),
     )
     monkeypatch.setattr(scrapingant, "is_configured", lambda: True)
     monkeypatch.setattr(scrapingant, "fetch_html", lambda url: f"<html><body><p>{long_text}</p></body></html>")
@@ -118,7 +118,7 @@ def test_fetch_page_degrades_gracefully_when_scrapingant_not_configured(monkeypa
     monkeypatch.setattr(
         fetch_module,
         "_fetch_with_playwright",
-        lambda url: FetchResult(html="<html><body>Just a moment...</body></html>", final_url=url, fetch_method="playwright"),
+        lambda url, want_screenshot=False: FetchResult(html="<html><body>Just a moment...</body></html>", final_url=url, fetch_method="playwright"),
     )
     monkeypatch.setattr(scrapingant, "is_configured", lambda: False)
 

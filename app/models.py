@@ -30,6 +30,16 @@ class Business(BaseModel):
     target_audience: Optional[str] = None
     tone_of_voice: Optional[str] = None
     keywords: list[str] = []
+    # True when the LLM determined the crawled content isn't real business
+    # content at all (bot-challenge page, maintenance page, error page, paywall,
+    # etc). Fetch-level bot-block detection (fetch.py's _looks_blocked) is a
+    # fixed signature list and misses custom/unrecognized block pages -- this
+    # is the more reliable, semantic signal, and the one tasks.py uses to skip
+    # a screenshot/style analysis that would otherwise confidently describe a
+    # block page's styling as if it were the site's own (confirmed live on
+    # canva.com and warbyparker.com's maintenance page).
+    content_unavailable: bool = False
+    content_unavailable_reason: Optional[str] = None
 
 
 class Visuals(BaseModel):

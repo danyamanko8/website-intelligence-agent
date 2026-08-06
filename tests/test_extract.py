@@ -50,3 +50,35 @@ def test_extract_falls_back_when_no_json_ld():
 
     assert result.json_ld == []
     assert result.logo_url is None
+
+
+def test_extract_logo_ignores_matches_outside_header_and_nav():
+    # A "logo"-hinted <img> elsewhere on the page (e.g. a customer/partner-logo
+    # carousel) must not be picked up as the site's own brand mark -- confirmed
+    # live: stripe.com's and mailchimp.com's detected "logo" were a customer
+    # case-study image and a partner-integration icon, not their own logo.
+    html = """
+    <html><head><link rel="icon" href="/favicon.ico"></head>
+    <body>
+    <header><img src="/wordmark.png"></header>
+    <main><img class="logo" alt="WooCommerce logo" src="/partner-logo.png"></main>
+    </body></html>
+    """
+    result = extract_page("https://acme.example.com/", html)
+
+    assert result.logo_url == "https://acme.example.com/favicon.ico"
+
+
+def test_extract_hero_images_filters_small_icons():
+    html = """
+    <html><body>
+    <header>
+      <img src="/nav-icon.png" width="24" height="24">
+      <img src="/real-banner.jpg" width="1200" height="600">
+    </header>
+    </body></html>
+    """
+    result = extract_page("https://acme.example.com/", html)
+
+    assert "https://acme.example.com/real-banner.jpg" in result.hero_images
+    assert "https://acme.example.com/nav-icon.png" not in result.hero_images

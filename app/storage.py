@@ -41,11 +41,6 @@ def init_db() -> None:
     metadata.create_all(get_engine())
 
 
-def normalize_domain(url: str) -> str:
-    netloc = urlparse(url).netloc.lower()
-    return netloc[4:] if netloc.startswith("www.") else netloc
-
-
 def create_job(job_id: str, url: str) -> None:
     now = datetime.now(timezone.utc)
     engine = get_engine()
@@ -89,21 +84,38 @@ def get_job(job_id: str) -> ExtractResult | None:
     return ExtractResult(url=row["url"], status=JobStatus(row["status"]), error=row["error"])
 
 
-def _cache_key(domain: str) -> str:
-    return f"wi:cache:{domain}"
+def _cache_key(url: str, include_screenshot: bool) -> str:
+    """Previously keyed by bare domain, which collapsed every URL on a domain
+    into one cache entry -- a request for /wiki/Dog would silently get back the
+    cached result for /wiki/Cat (confirmed live), and it also ignored
+    `include_screenshot` entirely, so a caller explicitly asking for a
+    screenshot could get a cached result that never had one (confirmed live on
+    warbyparker.com). Keyed on the full path+query now, plus the screenshot
+    flag, so each is its own cache entry."""
+    parsed = urlparse(url)
+    netloc = parsed.netloc.lower()
+    if netloc.startswith("www."):
+        netloc = netloc[4:]
+    path = parsed.path.rstrip("/") or "/"
+    normalized = f"{netloc}{path}"
+    if parsed.query:
+        normalized += f"?{parsed.query}"
+    return f"wi:cache:{normalized}:screenshot={int(include_screenshot)}"
 
 
-def get_cached_result(domain: str) -> ExtractResult | None:
-    raw = get_redis().get(_cache_key(domain))
+def get_cached_result(url: str, include_screenshot: bool) -> ExtractResult | None:
+    key = _cache_key(url, include_screenshot)
+    raw = get_redis().get(key)
     if not raw:
         return None
     try:
         return ExtractResult.model_validate_json(raw)
     except Exception:
-        logger.warning("corrupt cache entry for domain %s, ignoring", domain)
+        logger.warning("corrupt cache entry for key %s, ignoring", key)
         return None
 
 
-def set_cached_result(domain: str, result: ExtractResult) -> None:
+def set_cached_result(url: str, include_screenshot: bool, result: ExtractResult) -> None:
     settings = get_settings()
-    get_redis().set(_cache_key(domain), result.model_dump_json(), ex=settings.cache_ttl_seconds)
+    key = _cache_key(url, include_screenshot)
+    get_redis().set(key, result.model_dump_json(), ex=settings.cache_ttl_seconds)

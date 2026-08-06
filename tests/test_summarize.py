@@ -14,6 +14,8 @@ def test_summarize_business_calls_llm_and_returns_business(monkeypatch):
         target_audience="SMBs",
         tone_of_voice="Professional",
         keywords=["widgets"],
+        content_unavailable=False,
+        content_unavailable_reason="",
     )
     fake_client = MagicMock()
     fake_client.generate_structured.return_value = fake_llm_response
@@ -22,7 +24,8 @@ def test_summarize_business_calls_llm_and_returns_business(monkeypatch):
     pages = [PageExtract(url="https://acme.example.com", title="Acme", main_text="Acme sells widgets")]
     business, warning = summarize.summarize_business(pages)
 
-    assert business == Business(**fake_llm_response.model_dump())
+    expected = Business(**{**fake_llm_response.model_dump(), "content_unavailable_reason": None})
+    assert business == expected
     assert warning is None
     fake_client.generate_structured.assert_called_once()
     args, kwargs = fake_client.generate_structured.call_args

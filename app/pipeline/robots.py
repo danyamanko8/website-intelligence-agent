@@ -11,6 +11,10 @@ logger = logging.getLogger(__name__)
 
 _CACHE: dict[str, tuple[RobotFileParser, float]] = {}
 _CACHE_TTL_SECONDS = 3600
+# A long-running worker fetching many distinct domains would otherwise grow
+# this dict forever; cheap enough to just drop everything past a size cap
+# rather than implement real LRU eviction for a best-effort robots.txt cache.
+_MAX_CACHE_ENTRIES = 2000
 
 
 def _robots_url(url: str) -> str:
@@ -47,6 +51,8 @@ def is_allowed(url: str) -> bool:
         except httpx.HTTPError as exc:
             logger.warning("robots.txt fetch failed for %s: %s", origin, exc)
             parser.parse([])
+        if len(_CACHE) >= _MAX_CACHE_ENTRIES:
+            _CACHE.clear()
         _CACHE[origin] = (parser, time.monotonic())
 
     return parser.can_fetch(settings.user_agent, url)

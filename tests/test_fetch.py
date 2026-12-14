@@ -2,127 +2,190 @@ import httpx
 import pytest
 import respx
 
-from app.pipeline import fetch as fetch_module
-from app.pipeline import scrapingant
-from app.pipeline.fetch import FetchError, FetchResult, _looks_blocked, _visible_text_len, fetch_page
+from app.http_client import UnsafeUrlError
+from app.pipeline import browser
+from app.pipeline.browser import RenderedPage, RenderError
+from app.pipeline.fetch import FetchError, fetch_page
+
+URL = "https://acme.example.com/"
+ARTICLE = f"<html><body><p>{'We build widgets for factories. ' * 20}</p></body></html>"
+EMPTY_APP = "<html><head><title>Acme</title></head><body><div id='root'></div></body></html>"
+CHALLENGE = "<html><head><title>Just a moment...</title></head><body>Checking your browser</body></html>"
 
 
-def test_visible_text_len_ignores_script_and_style():
-    html = "<html><body><script>var x = 1;</script><style>.a{}</style><p>hello world</p></body></html>"
-    assert _visible_text_len(html) == len("hello world")
+@pytest.fixture
+def robots():
+    """robots.txt by host. A host that is not here has none."""
+    return {}
 
 
-def test_looks_blocked_detects_cloudflare_challenge_despite_sufficient_length():
-    # Real Cloudflare "Just a moment..." interstitial text is ~260 chars -- long
-    # enough to clear a pure length check, so this must be caught by content
-    # signature instead.
-    html = (
-        "<html><head><title>Just a moment...</title></head><body>"
-        "rozetka.com.ua Performing security verification "
-        "This website uses a security service to protect against malicious bots. "
-        "This page is displayed while the website verifies you are not a bot. "
-        "Ray ID: a23c99580a3eb183 Performance and Security by Cloudflare Privacy"
-        "</body></html>"
-    )
-    assert len(html) > 200
-    assert _looks_blocked(html) is True
+@pytest.fixture(autouse=True)
+def web(robots):
+    def robots_txt(request):
+        text = robots.get(request.url.host)
+        return httpx.Response(200, text=text) if text else httpx.Response(404)
+
+    with respx.mock(assert_all_called=False) as router:
+        router.get(path="/robots.txt").mock(side_effect=robots_txt)
+        yield router
 
 
-def test_looks_blocked_accepts_real_content():
-    html = "<html><head><title>Acme</title></head><body>" + "Real product info. " * 20 + "</body></html>"
-    assert _looks_blocked(html) is False
+@pytest.fixture
+def render(monkeypatch):
+    """Replaces the browser. Set .page or .error to choose what it does."""
+
+    class Browser:
+        def __init__(self):
+            self.page = None
+            self.error = None
+            self.urls = []
+
+        def __call__(self, url, want_screenshot=False):
+            self.urls.append(url)
+            if self.error:
+                raise self.error
+            return self.page
+
+    fake = Browser()
+    monkeypatch.setattr(browser, "render", fake)
+    return fake
 
 
-@respx.mock
-def test_fetch_page_returns_plain_html_when_content_sufficient():
-    long_text = "Lorem ipsum dolor sit amet. " * 20
-    respx.get("https://robots-ok.example.com/robots.txt").mock(return_value=httpx.Response(404))
-    respx.get("https://robots-ok.example.com/").mock(
-        return_value=httpx.Response(200, html=f"<html><body><p>{long_text}</p></body></html>")
-    )
+def test_plain_page_needs_no_browser(web, render):
+    web.get(URL).mock(return_value=httpx.Response(200, html=ARTICLE))
 
-    result = fetch_page("https://robots-ok.example.com/")
+    result = fetch_page(URL)
 
     assert result.fetch_method == "http"
-    assert "Lorem ipsum" in result.html
+    assert "widgets" in result.html
+    assert render.urls == []
 
 
-@respx.mock
-def test_fetch_page_raises_on_4xx_without_retry():
-    respx.get("https://gone.example.com/robots.txt").mock(return_value=httpx.Response(404))
-    route = respx.get("https://gone.example.com/").mock(return_value=httpx.Response(404))
+def test_almost_empty_page_is_rendered(web, render):
+    web.get(URL).mock(return_value=httpx.Response(200, html=EMPTY_APP))
+    render.page = RenderedPage(html=ARTICLE, final_url=URL, status=200, screenshot=b"png")
 
-    with pytest.raises(FetchError):
-        fetch_page("https://gone.example.com/")
+    result = fetch_page(URL, want_screenshot=True)
 
+    assert result.fetch_method == "browser"
+    assert result.screenshot == b"png"
+
+
+def test_short_page_is_kept_when_the_browser_fails(web, render):
+    web.get(URL).mock(return_value=httpx.Response(200, html=EMPTY_APP))
+    render.error = RenderError("no browser")
+
+    assert fetch_page(URL).fetch_method == "http"
+
+
+def test_page_that_renders_a_private_address_is_dropped(web, render):
+    web.get(URL).mock(return_value=httpx.Response(200, html=EMPTY_APP))
+    render.error = UnsafeUrlError("http://10.0.0.5/ is not a public address")
+
+    with pytest.raises(FetchError, match="not a public address"):
+        fetch_page(URL)
+
+
+@pytest.mark.parametrize("status", [401, 403, 429])
+def test_refusal_is_respected(web, render, status):
+    route = web.get(URL).mock(return_value=httpx.Response(status, html=CHALLENGE))
+
+    with pytest.raises(FetchError, match="refused automated access"):
+        fetch_page(URL)
+    assert route.call_count == 1
+    assert render.urls == []
+
+
+def test_challenge_page_is_an_error(web, render):
+    web.get(URL).mock(return_value=httpx.Response(200, html=CHALLENGE))
+
+    with pytest.raises(FetchError, match="bot challenge"):
+        fetch_page(URL)
+    assert render.urls == []
+
+
+def test_challenge_shown_only_in_the_browser_is_an_error(web, render):
+    web.get(URL).mock(return_value=httpx.Response(200, html=EMPTY_APP))
+    render.page = RenderedPage(html=CHALLENGE, final_url=URL, status=200)
+
+    with pytest.raises(FetchError, match="bot challenge"):
+        fetch_page(URL)
+
+
+def test_article_with_a_challenge_phrase_is_not_a_challenge(web):
+    article = ARTICLE.replace("</p>", f"{'More about our tools. ' * 100} It takes just a moment to sign up.</p>")
+    web.get(URL).mock(return_value=httpx.Response(200, html=article))
+
+    assert fetch_page(URL).fetch_method == "http"
+
+
+def test_missing_page_is_not_retried(web):
+    route = web.get(URL).mock(return_value=httpx.Response(404))
+
+    with pytest.raises(FetchError, match="HTTP 404"):
+        fetch_page(URL)
     assert route.call_count == 1
 
 
-@respx.mock
-def test_fetch_page_respects_robots_disallow():
-    respx.get("https://blocked.example.com/robots.txt").mock(
-        return_value=httpx.Response(200, text="User-agent: *\nDisallow: /\n")
-    )
+def test_server_error_is_retried(web):
+    route = web.get(URL).mock(side_effect=[httpx.Response(503), httpx.Response(200, html=ARTICLE)])
 
-    with pytest.raises(FetchError):
-        fetch_page("https://blocked.example.com/")
+    assert fetch_page(URL).fetch_method == "http"
+    assert route.call_count == 2
 
 
-@respx.mock
-def test_fetch_page_falls_back_to_playwright_on_403(monkeypatch):
-    long_text = "Lorem ipsum dolor sit amet. " * 20
-    respx.get("https://waf.example.com/robots.txt").mock(return_value=httpx.Response(404))
-    respx.get("https://waf.example.com/").mock(return_value=httpx.Response(403))
+def test_server_error_that_stays_is_reported(web):
+    web.get(URL).mock(return_value=httpx.Response(500))
 
-    monkeypatch.setattr(
-        fetch_module,
-        "_fetch_with_playwright",
-        lambda url, want_screenshot=False: FetchResult(
-            html=f"<html><body><p>{long_text}</p></body></html>",
-            final_url=url,
-            fetch_method="playwright",
-        ),
-    )
-
-    result = fetch_page("https://waf.example.com/")
-
-    assert result.fetch_method == "playwright"
-    assert "Lorem ipsum" in result.html
+    with pytest.raises(FetchError, match="HTTP 500"):
+        fetch_page(URL)
 
 
-@respx.mock
-def test_fetch_page_falls_back_to_scrapingant_when_playwright_still_blocked(monkeypatch):
-    long_text = "Real content behind the challenge. " * 10
-    respx.get("https://cf-protected.example.com/robots.txt").mock(return_value=httpx.Response(404))
-    respx.get("https://cf-protected.example.com/").mock(return_value=httpx.Response(403))
+@pytest.mark.parametrize(
+    ("error", "message"), [(httpx.ReadTimeout("slow"), "timed out"), (httpx.ConnectError("down"), "could not fetch")]
+)
+def test_network_errors_are_reported(web, error, message):
+    web.get(URL).mock(side_effect=error)
 
-    monkeypatch.setattr(
-        fetch_module,
-        "_fetch_with_playwright",
-        lambda url, want_screenshot=False: FetchResult(html="<html><body>Just a moment...</body></html>", final_url=url, fetch_method="playwright"),
-    )
-    monkeypatch.setattr(scrapingant, "is_configured", lambda: True)
-    monkeypatch.setattr(scrapingant, "fetch_html", lambda url: f"<html><body><p>{long_text}</p></body></html>")
-
-    result = fetch_page("https://cf-protected.example.com/")
-
-    assert result.fetch_method == "scrapingant"
-    assert "Real content" in result.html
+    with pytest.raises(FetchError, match=message):
+        fetch_page(URL)
 
 
-@respx.mock
-def test_fetch_page_degrades_gracefully_when_scrapingant_not_configured(monkeypatch):
-    respx.get("https://cf-protected2.example.com/robots.txt").mock(return_value=httpx.Response(404))
-    respx.get("https://cf-protected2.example.com/").mock(return_value=httpx.Response(403))
+def test_file_is_not_a_page(web):
+    web.get(URL).mock(return_value=httpx.Response(200, headers={"content-type": "application/pdf"}, content=b"%PDF"))
 
-    monkeypatch.setattr(
-        fetch_module,
-        "_fetch_with_playwright",
-        lambda url, want_screenshot=False: FetchResult(html="<html><body>Just a moment...</body></html>", final_url=url, fetch_method="playwright"),
-    )
-    monkeypatch.setattr(scrapingant, "is_configured", lambda: False)
+    with pytest.raises(FetchError, match="application/pdf"):
+        fetch_page(URL)
 
-    result = fetch_page("https://cf-protected2.example.com/")
 
-    assert result.fetch_method == "playwright"
-    assert "Just a moment" in result.html
+def test_robots_txt_is_obeyed(web, robots):
+    robots["acme.example.com"] = "User-agent: *\nDisallow: /\n"
+    page = web.get(URL).mock(return_value=httpx.Response(200, html=ARTICLE))
+
+    with pytest.raises(FetchError, match=r"robots\.txt"):
+        fetch_page(URL)
+    assert not page.called
+
+
+def test_robots_txt_of_a_redirect_target_is_obeyed(web, robots):
+    robots["other.example.com"] = "User-agent: *\nDisallow: /\n"
+    web.get(URL).mock(return_value=httpx.Response(302, headers={"location": "https://other.example.com/"}))
+    target = web.get("https://other.example.com/").mock(return_value=httpx.Response(200, html=ARTICLE))
+
+    with pytest.raises(FetchError, match=r"robots\.txt"):
+        fetch_page(URL)
+    assert not target.called
+
+
+def test_redirect_is_followed(web):
+    web.get(URL).mock(return_value=httpx.Response(301, headers={"location": "/en"}))
+    web.get(f"{URL}en").mock(return_value=httpx.Response(200, html=ARTICLE))
+
+    assert fetch_page(URL).final_url == f"{URL}en"
+
+
+def test_redirect_loop_ends(web):
+    web.get(URL).mock(return_value=httpx.Response(302, headers={"location": URL}))
+
+    with pytest.raises(FetchError, match="too many redirects"):
+        fetch_page(URL)

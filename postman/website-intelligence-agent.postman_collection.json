@@ -72,7 +72,7 @@
       }
     },
     {
-      "name": "4. Create job (force_refresh, bypass cache)",
+      "name": "4. Create job (force_refresh, ignore the cache)",
       "request": {
         "method": "POST",
         "header": [

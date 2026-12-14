@@ -1,3 +1,5 @@
+import pytest
+
 from app.pipeline.extract import extract_page
 
 SAMPLE_HTML = """
@@ -53,10 +55,6 @@ def test_extract_falls_back_when_no_json_ld():
 
 
 def test_extract_logo_ignores_matches_outside_header_and_nav():
-    # A "logo"-hinted <img> elsewhere on the page (e.g. a customer/partner-logo
-    # carousel) must not be picked up as the site's own brand mark -- confirmed
-    # live: stripe.com's and mailchimp.com's detected "logo" were a customer
-    # case-study image and a partner-integration icon, not their own logo.
     html = """
     <html><head><link rel="icon" href="/favicon.ico"></head>
     <body>
@@ -82,3 +80,26 @@ def test_extract_hero_images_filters_small_icons():
 
     assert "https://acme.example.com/real-banner.jpg" in result.hero_images
     assert "https://acme.example.com/nav-icon.png" not in result.hero_images
+
+
+@pytest.mark.parametrize(
+    ("json_ld", "names"),
+    [
+        ('{"@graph": [{"@type": "Organization", "name": "Acme"}, {"@type": "BreadcrumbList"}]}', ["Acme"]),
+        ('[{"@type": ["Product", "Thing"], "name": "Widget"}, "text"]', ["Widget"]),
+        ('{"@type": 5}', []),
+        ('{"@type": {"name": "Product"}}', []),
+        ("{broken", []),
+    ],
+)
+def test_json_ld_shapes(json_ld, names):
+    html = f'<html><head><script type="application/ld+json">{json_ld}</script></head><body>Hi</body></html>'
+
+    assert [item["name"] for item in extract_page("https://acme.example.com/", html).json_ld] == names
+
+
+def test_logo_is_the_image_that_links_home():
+    html = """<header><img class="partner-logo" src="/partner.png">
+    <a href="/pricing"><img src="/pricing.png"></a><a href="/"><img src="/acme.svg"></a></header>"""
+
+    assert extract_page("https://acme.example.com/en", html).logo_url == "https://acme.example.com/acme.svg"

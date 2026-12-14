@@ -1,10 +1,8 @@
 import threading
 import time
-from urllib.parse import urlparse
+from urllib.parse import urlsplit
 
-_MIN_INTERVAL_SECONDS = 1.0
-# A long-running worker shouldn't accumulate one lock/timestamp per domain it
-# has ever touched -- crude but sufficient: reset once the registry gets large.
+MIN_INTERVAL_SECONDS = 1.0
 _MAX_TRACKED_DOMAINS = 2000
 
 _registry_lock = threading.Lock()
@@ -19,27 +17,18 @@ def _lock_for(domain: str) -> threading.Lock:
             if len(_domain_locks) >= _MAX_TRACKED_DOMAINS:
                 _domain_locks.clear()
                 _last_request_at.clear()
-            lock = threading.Lock()
-            _domain_locks[domain] = lock
+            lock = _domain_locks[domain] = threading.Lock()
         return lock
 
 
 def throttle(url: str) -> None:
-    """Blocks briefly so requests to the same domain stay >= 1/sec apart.
-    Process-local only -- fine for a single worker; a multi-worker deployment
-    would need this backed by Redis, but that's overkill for this service's scale.
-
-    Each domain gets its own lock, held for the domain's own sleep -- that still
-    serializes concurrent requests *to that one domain* (the intended behavior),
-    it just no longer serializes requests to *other* domains too. Previously a
-    single global lock wrapped the whole function including time.sleep(), so
-    throttling one domain blocked every other domain's fetches in the same
-    worker process for the duration of that sleep."""
-    domain = urlparse(url).netloc
-    lock = _lock_for(domain)
-    with lock:
-        last = _last_request_at.get(domain, 0.0)
-        wait = _MIN_INTERVAL_SECONDS - (time.monotonic() - last)
-        if wait > 0:
-            time.sleep(wait)
+    """Keeps requests to one domain at least a second apart, within this process.
+    The lock is per domain, so waiting for one site does not hold up another."""
+    domain = urlsplit(url).netloc
+    with _lock_for(domain):
+        last = _last_request_at.get(domain)
+        if last is not None:
+            wait = MIN_INTERVAL_SECONDS - (time.monotonic() - last)
+            if wait > 0:
+                time.sleep(wait)
         _last_request_at[domain] = time.monotonic()

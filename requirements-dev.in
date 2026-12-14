@@ -1,0 +1,8 @@
+-c requirements.txt
+-r requirements.in
+fakeredis
+pip-audit
+pytest
+pytest-cov
+respx
+ruff

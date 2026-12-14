@@ -1,0 +1,17 @@
+celery[redis]>=5.5
+defusedxml
+fastapi
+google-genai
+httpx
+pillow
+# Must match the tag of the Playwright image in the Dockerfile.
+playwright==1.66.0
+psycopg[binary]
+pydantic
+pydantic-settings
+redis
+selectolax
+sqlalchemy
+tenacity
+trafilatura
+uvicorn

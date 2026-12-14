@@ -1,10 +1,9 @@
-from enum import Enum
-from typing import Optional
+from enum import StrEnum
 
 from pydantic import BaseModel, HttpUrl
 
 
-class JobStatus(str, Enum):
+class JobStatus(StrEnum):
     pending = "pending"
     processing = "processing"
     done = "done"
@@ -13,7 +12,7 @@ class JobStatus(str, Enum):
 
 class ExtractRequest(BaseModel):
     url: HttpUrl
-    callback_url: Optional[HttpUrl] = None
+    callback_url: HttpUrl | None = None
     include_screenshot: bool = False
     force_refresh: bool = False
 
@@ -24,42 +23,37 @@ class ExtractJobResponse(BaseModel):
 
 
 class Business(BaseModel):
-    industry: Optional[str] = None
+    industry: str | None = None
     products_or_services: list[str] = []
-    summary: Optional[str] = None
-    target_audience: Optional[str] = None
-    tone_of_voice: Optional[str] = None
+    summary: str | None = None
+    target_audience: str | None = None
+    tone_of_voice: str | None = None
     keywords: list[str] = []
-    # True when the LLM determined the crawled content isn't real business
-    # content at all (bot-challenge page, maintenance page, error page, paywall,
-    # etc). Fetch-level bot-block detection (fetch.py's _looks_blocked) is a
-    # fixed signature list and misses custom/unrecognized block pages -- this
-    # is the more reliable, semantic signal, and the one tasks.py uses to skip
-    # a screenshot/style analysis that would otherwise confidently describe a
-    # block page's styling as if it were the site's own (confirmed live on
-    # canva.com and warbyparker.com's maintenance page).
+    # The model's own verdict that the pages say nothing about the company: an
+    # error page, a maintenance notice, a login wall.
     content_unavailable: bool = False
-    content_unavailable_reason: Optional[str] = None
+    content_unavailable_reason: str | None = None
 
 
 class Visuals(BaseModel):
-    logo_url: Optional[str] = None
+    logo_url: str | None = None
     hero_images: list[str] = []
     dominant_colors: list[str] = []
-    style_description: Optional[str] = None
+    style_description: str | None = None
 
 
 class Meta(BaseModel):
     pages_crawled: list[str] = []
     processing_time_ms: int = 0
     cache_hit: bool = False
+    # What went wrong in a job that still finished. A result with warnings is not cached.
     warnings: list[str] = []
 
 
 class ExtractResult(BaseModel):
     url: str
     status: JobStatus
-    business: Optional[Business] = None
-    visuals: Optional[Visuals] = None
-    meta: Optional[Meta] = None
-    error: Optional[str] = None
+    business: Business | None = None
+    visuals: Visuals | None = None
+    meta: Meta | None = None
+    error: str | None = None

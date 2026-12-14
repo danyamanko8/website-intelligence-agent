@@ -1,193 +1,147 @@
+"""Finds the few pages that say most about a company: about, contact, products, services."""
+
 import logging
-from urllib.parse import urljoin, urlparse
-from xml.etree import ElementTree
+import re
+from urllib.parse import unquote, urljoin, urlsplit
+from xml.etree.ElementTree import Element, ParseError
 
-import httpx
-from selectolax.parser import HTMLParser
+from defusedxml import DefusedXmlException
+from defusedxml.ElementTree import fromstring
+from selectolax.lexbor import LexborHTMLParser
 
+from app import http_client
 from app.config import get_settings
 from app.pipeline.ratelimit import throttle
+from app.pipeline.robots import is_allowed
 
 logger = logging.getLogger(__name__)
 
-# Ordered by how informative the page tends to be for business-intelligence extraction.
-# Multilingual substrings matched against both href path and link text (lowercased).
-KEYWORDS_BY_CATEGORY: dict[str, list[str]] = {
+# In the order the page budget is spent. A phrase is matched word by word, and
+# "*" at the end of a word stands for any ending.
+KEYWORDS: dict[str, list[str]] = {
     "about": [
-        "about", "about-us", "aboutus", "über", "uber", "a-propos", "apropos",
-        "acerca", "sobre", "chi-siamo", "про-нас", "pro-nas", "про нас",
-        "o-nas", "o nas", "o-kompanii", "компані", "компания",
+        "about", "aboutus", "company", "über uns", "uber uns", "ueber uns", "a propos", "apropos", "acerca",
+        "sobre", "chi siamo", "о нас", "про нас", "pro nas", "o nas", "o kompanii", "про компанію", "о компании",
     ],
-    "services": [
-        "services", "service", "dienstleistungen", "servicios", "servizi",
-        "послуги", "услуги",
-    ],
-    "products": [
-        "products", "product", "produkte", "productos", "prodotti",
-        "продукц", "каталог", "catalog", "catalogue",
-    ],
-    "contact": [
-        "contact", "contacts", "kontakt", "contacto", "contatti",
-        "контакт", "зв'язку", "zvyazku", "kontaktai",
-    ],
-}
+    "contact": ["contact*", "kontakt*", "contatt*", "контакт*", "зв'язок", "зв'язку", "zvyazku"],
+    "products": ["product", "products", "productos", "produkt*", "prodott*", "catalog*", "продукц*", "каталог*"],
+    "services": ["service", "services", "dienstleistung*", "servicios", "servizi", "послуг*", "услуг*"],
+}  # fmt: skip
 
-# Fill order when the discovery budget (max_discovered_pages) is smaller than
-# the number of matched candidates. "about"/"contact" are the single most
-# informative pages for business identity; "services" tends to produce the
-# most near-duplicate nav entries (e.g. several "industries/x-services" links
-# for the same offering), so it's only filled once the others are exhausted --
-# confirmed live: stripe.com and mailchimp.com nav menus matched "services" 2-3x
-# and left zero budget for an "about" page.
-CATEGORY_PRIORITY = ["about", "contact", "products", "services"]
+# Words that make a page something else even if a keyword is there too: the terms
+# of service, a blog post about customer service.
+_OTHER_PAGES = {
+    "terms", "privacy", "policy", "legal", "cookie", "cookies", "blog", "news", "press", "article", "articles",
+    "careers", "jobs", "help", "docs", "login", "signin", "signup",
+}  # fmt: skip
 
-# A sitemap this large isn't worth pulling fully into memory just to grep a few
-# keyword matches out of it.
-_MAX_SITEMAP_BYTES = 5_000_000
-# Sitemap indexes (the norm for larger sites, e.g. Shopify's default
-# products/collections/pages split) can point at many child sitemaps -- cap how
-# many we follow so one large site can't turn discovery into a slow crawl.
 _MAX_CHILD_SITEMAPS = 3
 
 
-def _same_domain(url: str, base_netloc: str) -> bool:
-    return urlparse(url).netloc == base_netloc
+def discover_extra_pages(base_url: str, homepage_html: str) -> list[str]:
+    candidates = _from_sitemap(base_url) or _from_links(base_url, homepage_html)
+
+    unique: dict[str, tuple[str, str]] = {}
+    for url, category in candidates:
+        key = _page_key(url)
+        if key != _page_key(base_url):
+            unique.setdefault(key, (url, category))
+    return _pick(list(unique.values()), get_settings().max_discovered_pages)
 
 
-def _categorize(href: str, text: str = "") -> str | None:
-    haystack = f"{href.lower()} {text.lower()}"
-    for category, keywords in KEYWORDS_BY_CATEGORY.items():
-        if any(kw in haystack for kw in keywords):
-            return category
-    return None
+def _from_sitemap(base_url: str) -> list[tuple[str, str]]:
+    root = _fetch_sitemap(urljoin(base_url, "/sitemap.xml"))
+    if root is None:
+        return []
+
+    if root.tag.rsplit("}", 1)[-1] == "sitemapindex":
+        children = [url for url in _locations(root) if _same_site(url, base_url)][:_MAX_CHILD_SITEMAPS]
+        roots = [child for url in children if (child := _fetch_sitemap(url)) is not None]
+    else:
+        roots = [root]
+
+    urls = [url for tree in roots for url in _locations(tree) if _same_site(url, base_url)]
+    return [(url, category) for url in urls if (category := categorize(url))]
 
 
-def _fetch_sitemap_xml(url: str) -> ElementTree.Element | None:
-    settings = get_settings()
+def _fetch_sitemap(url: str) -> Element | None:
+    if not is_allowed(url):
+        return None
     throttle(url)
     try:
-        resp = httpx.get(
-            url,
-            headers={"User-Agent": settings.user_agent},
-            timeout=settings.request_timeout_seconds,
-            follow_redirects=True,
-        )
-        if resp.status_code >= 400:
-            return None
-        if len(resp.content) > _MAX_SITEMAP_BYTES:
-            logger.info("skipping oversized sitemap %s (%d bytes)", url, len(resp.content))
-            return None
-        return ElementTree.fromstring(resp.content)
-    except (httpx.HTTPError, ElementTree.ParseError) as exc:
+        response = http_client.get(url)
+        return fromstring(response.content) if response.is_success else None
+    except (*http_client.REQUEST_ERRORS, ParseError, DefusedXmlException) as exc:
         logger.info("no usable sitemap at %s: %s", url, exc)
         return None
 
 
-def _locs(root: ElementTree.Element) -> list[str]:
-    return [el.text.strip() for el in root.iter() if el.tag.endswith("loc") and el.text]
+def _locations(root: Element) -> list[str]:
+    return [node.text.strip() for node in root.iter() if node.tag.rsplit("}", 1)[-1] == "loc" and node.text]
 
 
-def _from_sitemap(base_url: str) -> list[tuple[str, str]]:
-    """Returns (url, category) pairs discovered via sitemap.xml. Handles both a
-    plain <urlset> and a <sitemapindex> pointing at child sitemaps -- previously
-    a sitemap index's own <sitemap><loc> entries (e.g. Shopify's
-    `sitemap_products_1.xml`) were treated the same as real page URLs. Since
-    that filename contains "product", it passed the keyword filter and got
-    fetched and fed to the LLM as if it were a page (confirmed live on
-    allbirds.com)."""
-    sitemap_url = urljoin(base_url, "/sitemap.xml")
-    root = _fetch_sitemap_xml(sitemap_url)
-    if root is None:
-        return []
-
-    base_netloc = urlparse(base_url).netloc
-    root_tag = root.tag.rsplit("}", 1)[-1]  # strip the XML namespace
-
-    if root_tag == "sitemapindex":
-        child_sitemap_urls = _locs(root)[:_MAX_CHILD_SITEMAPS]
-        page_locs: list[str] = []
-        for child_url in child_sitemap_urls:
-            child_root = _fetch_sitemap_xml(child_url)
-            if child_root is not None:
-                page_locs.extend(_locs(child_root))
-    else:
-        page_locs = _locs(root)
-
-    matches: list[tuple[str, str]] = []
-    for loc in page_locs:
-        if loc.endswith(".xml") or not _same_domain(loc, base_netloc):
-            continue
-        category = _categorize(loc)
-        if category:
-            matches.append((loc, category))
-    return matches
-
-
-def _from_nav_footer(base_url: str, html: str) -> list[tuple[str, str]]:
-    tree = HTMLParser(html)
-    base_netloc = urlparse(base_url).netloc
-    candidates: list[tuple[str, str]] = []
-    seen: set[str] = set()
-
-    containers = tree.css("nav a, footer a, header a")
-    for a in containers:
-        href = a.attributes.get("href")
-        if not href or href.startswith("#") or href.startswith("mailto:") or href.startswith("tel:"):
-            continue
-        text = a.text(strip=True) or ""
-        category = _categorize(href, text)
-        if not category:
-            continue
-        absolute = urljoin(base_url, href)
-        if not _same_domain(absolute, base_netloc):
-            continue
-        if absolute not in seen:
-            seen.add(absolute)
-            candidates.append((absolute, category))
+def _from_links(base_url: str, html: str) -> list[tuple[str, str]]:
+    candidates = []
+    for anchor in LexborHTMLParser(html).css("nav a, footer a, header a"):
+        url = urljoin(base_url, anchor.attributes.get("href") or "")
+        category = categorize(url, anchor.text(strip=True))
+        if category and _same_site(url, base_url):
+            candidates.append((url, category))
     return candidates
 
 
-def _select_diverse(candidates: list[tuple[str, str]], limit: int) -> list[str]:
-    """Round-robins across CATEGORY_PRIORITY instead of taking the first `limit`
-    matches in document order, so one over-represented category can't consume
-    the whole discovery budget with near-duplicates before a more informative
-    category is ever picked."""
-    buckets: dict[str, list[str]] = {category: [] for category in CATEGORY_PRIORITY}
-    for url, category in candidates:
-        if category in buckets:
-            buckets[category].append(url)
-
-    selected: list[str] = []
-    round_idx = 0
-    while len(selected) < limit:
-        added_this_round = False
-        for category in CATEGORY_PRIORITY:
-            bucket = buckets[category]
-            if round_idx < len(bucket):
-                selected.append(bucket[round_idx])
-                added_this_round = True
-                if len(selected) >= limit:
-                    break
-        if not added_this_round:
-            break
-        round_idx += 1
-    return selected
+def categorize(url: str, link_text: str = "") -> str | None:
+    """Looks at the path and the link text, never at the domain: every page of
+    productschool.com would be a product otherwise."""
+    path_words = _words(unquote(urlsplit(url).path))
+    if _OTHER_PAGES.intersection(path_words):
+        return None
+    for words in (path_words, _words(link_text)):
+        for category, phrases in KEYWORDS.items():
+            if any(_has_phrase(words, phrase.split()) for phrase in phrases):
+                return category
+    return None
 
 
-def discover_extra_pages(base_url: str, homepage_html: str) -> list[str]:
-    settings = get_settings()
-    candidates = _from_sitemap(base_url)
-    if not candidates:
-        candidates = _from_nav_footer(base_url, homepage_html)
+def _words(text: str) -> list[str]:
+    return re.findall(r"[^\W_]+(?:'[^\W_]+)?", text.casefold().replace("’", "'"))
 
-    homepage_normalized = base_url.rstrip("/")
-    deduped: list[tuple[str, str]] = []
-    seen: set[str] = set()
-    for url, category in candidates:
-        normalized = url.rstrip("/")
-        if normalized == homepage_normalized or normalized in seen:
-            continue
-        seen.add(normalized)
-        deduped.append((url, category))
 
-    return _select_diverse(deduped, settings.max_discovered_pages)
+def _has_phrase(words: list[str], phrase: list[str]) -> bool:
+    return any(
+        all(_matches(word, part) for word, part in zip(words[start:], phrase, strict=False))
+        for start in range(len(words) - len(phrase) + 1)
+    )
+
+
+def _matches(word: str, pattern: str) -> bool:
+    return word.startswith(pattern[:-1]) if pattern.endswith("*") else word == pattern
+
+
+def _site(url: str) -> str:
+    return urlsplit(url).netloc.lower().removeprefix("www.")
+
+
+def _same_site(url: str, base_url: str) -> bool:
+    return urlsplit(url).scheme in ("http", "https") and _site(url) == _site(base_url)
+
+
+def _page_key(url: str) -> str:
+    parts = urlsplit(url)
+    return f"{_site(url)}{parts.path.rstrip('/')}?{parts.query}"
+
+
+def _pick(candidates: list[tuple[str, str]], limit: int) -> list[str]:
+    """Takes one page per category in turn, the shortest path first, so ten links
+    to single services do not push out the about page."""
+    by_category = {
+        category: sorted((url for url, found in candidates if found == category), key=_depth) for category in KEYWORDS
+    }
+    picked = []
+    for turn in range(limit):
+        picked.extend(urls[turn] for urls in by_category.values() if turn < len(urls))
+    return picked[:limit]
+
+
+def _depth(url: str) -> int:
+    return len([segment for segment in urlsplit(url).path.split("/") if segment])

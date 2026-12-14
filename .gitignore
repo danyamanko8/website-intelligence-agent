@@ -6,7 +6,8 @@ venv/
 *.egg-info/
 .pytest_cache/
 .DS_Store
-screenshots/
+.ruff_cache/
+.coverage
 *.log
 
 # Claude Code local settings/permissions (machine-specific, not shared)
